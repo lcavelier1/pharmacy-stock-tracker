@@ -232,9 +232,12 @@ def _(mo, os, requests):
                 ", ".join(f"{c}={row[c]}" for c in cols) for _, row in df.head(10).iterrows()
             ) or "(none)"
 
+        # "ALL" is a menu option, not a place: describe the area in plain words
+        place = f"la región {region}" if city == "ALL" else f"{city.title()} (región {region})"
+
         prompt = f"""You are a Key Account Manager at a skincare brand. Write a short, polite email
-in Spanish to the buyer of the pharmacy chain about the month {month}, region {region}
-(city: {city}).
+in Spanish to the buyer of the pharmacy chain about the month {month} in {place}.
+Refer to the area exactly as "{place}".
 
 Stores with stock but zero sales (ask to move these units to stores that sell):
 {lines(stuck, ["store_name", "city", "inventory_units"])}
