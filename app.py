@@ -208,12 +208,22 @@ def _(mo):
 
 
 @app.cell
-def _(os, requests):
-    MODEL = "openai/gpt-4o-mini"
+def _(mo, os, requests):
+    MODEL = "deepseek/deepseek-v4.1-flash-1017"  # the only model the class key allows
+
+    def get_api_key():
+        """Read the key from the environment (Render) or from the .env file (local)."""
+        key = os.environ.get("OPENROUTER_API_KEY")
+        env_file = mo.notebook_dir() / ".env"
+        if not key and env_file.exists():
+            for line in env_file.read_text().splitlines():
+                if line.strip().startswith("OPENROUTER_API_KEY="):
+                    key = line.split("=", 1)[1].strip().strip('"')
+        return key
 
     def draft_email(region, city, month, stuck, at_risk):
         """AI step: turn the two alert lists into a ready-to-send email."""
-        key = os.environ.get("OPENROUTER_API_KEY")
+        key = get_api_key()
         if not key:
             return "⚠️ OPENROUTER_API_KEY is not set, so the AI step cannot run."
 
