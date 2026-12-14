@@ -238,3 +238,4 @@ __marimo__/
 # A DuckDB database is made again by the code that builds it, so it stays out of git.
 # The pattern also covers the .wal file DuckDB writes beside it.
 *.duckdb*
+db/raw/
