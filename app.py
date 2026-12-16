@@ -99,6 +99,12 @@ def _(city_input, con, month_input, region_input, risk_days_input):
             store_status(inv, sold, None if d != d else d, risk_days)
             for inv, sold, d in zip(df["inventory_units"], df["units_sold"], df["days_of_inventory"])
         ]
+        # Groupmate feedback: say by when each at-risk store must be restocked (0 = now)
+        df["restock_within_days"] = [
+            int(d) if status == "Stockout risk" else None
+            for d, status in zip(df["days_of_inventory"], df["status"])
+        ]
+        df["restock_within_days"] = df["restock_within_days"].astype("Int64")
         return df
 
     stores_df = get_store_table(month_input.value, region_input.value, city_input.value, risk_days_input.value)
@@ -158,12 +164,13 @@ def _(alt, con, mo, month_input, region_input):
         )
         .properties(height=max(120, 28 * len(with_pop)), title="Sales relative to city size")
     )
-    mo.vstack([
+    city_chart_view = mo.vstack([
         mo.md("## Cities compared by size"),
         city_chart if len(with_pop) else mo.md("_No population data for these cities._"),
         mo.md("_Source: DANE 2025 population projections. Cities without DANE data are not charted._"),
     ])
-    return (CITY_QUERY,)
+    city_chart_view
+    return CITY_QUERY, city_df
 
 
 @app.cell
@@ -221,17 +228,34 @@ def _(mo, os, requests):
                     key = line.split("=", 1)[1].strip().strip('"')
         return key
 
-    def draft_email(region, city, month, stuck, at_risk):
-        """AI step: turn the two alert lists into a ready-to-send email."""
+    def call_ai(prompt):
+        """Send a prompt to the model. If anything fails, return a friendly message
+        instead of an error, so the rest of the app keeps working."""
         key = get_api_key()
         if not key:
-            return "⚠️ OPENROUTER_API_KEY is not set, so the AI step cannot run."
+            return "⚠️ The AI key is not set, so this AI step cannot run. The tables and charts above still work."
+        try:
+            response = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}"},
+                json={"model": MODEL, "messages": [{"role": "user", "content": prompt}]},
+                timeout=60,
+            )
+            response.raise_for_status()
+            text = response.json()["choices"][0]["message"]["content"]
+        except Exception:
+            return ("⚠️ The AI service is busy or not responding right now. Please try again in a minute. "
+                    "The tables and charts above still work.")
+        if not text or not text.strip():
+            return "⚠️ The AI returned an empty answer. Please try again."
+        return text
 
-        def lines(df, cols):
-            return "\n".join(
-                ", ".join(f"{c}={row[c]}" for c in cols) for _, row in df.head(10).iterrows()
-            ) or "(none)"
+    def lines(df, cols, limit=10):
+        rows = [", ".join(f"{c}={row[c]}" for c in cols) for _, row in df.head(limit).iterrows()]
+        return "\n".join(rows) or "(none)"
 
+    def draft_email(region, city, month, stuck, at_risk):
+        """AI step: turn the two alert lists into a ready-to-send email."""
         # "ALL" is a menu option, not a place: describe the area in plain words
         place = f"la región {region}" if city == "ALL" else f"{city.title()} (región {region})"
 
@@ -242,22 +266,36 @@ Refer to the area exactly as "{place}".
 Stores with stock but zero sales (ask to move these units to stores that sell):
 {lines(stuck, ["store_name", "city", "inventory_units"])}
 
-Stores selling but with low stock (ask to replenish):
-{lines(at_risk, ["store_name", "city", "inventory_units", "units_sold", "days_of_inventory"])}
+Stores selling but with low stock (ask to replenish). restock_within_days is the deadline
+to restock each store; 0 means it is already out of stock and must be restocked immediately:
+{lines(at_risk, ["store_name", "city", "inventory_units", "units_sold", "days_of_inventory", "restock_within_days"])}
 
 Rules: use only the stores and numbers above, never invent stores or figures.
-Give a subject line, then the body with two short bullet lists. Sign as "Key Account Manager"."""
+Give a subject line, then the body with two short bullet lists. In the restock list,
+say for each store by when it must be restocked ("de inmediato" if 0, otherwise
+"en los próximos N días"). Sign as "Key Account Manager"."""
+        return call_ai(prompt)
 
-        response = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={"model": MODEL, "messages": [{"role": "user", "content": prompt}]},
-            timeout=60,
-        )
-        response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+    def answer_question(question, region, city, month, stores_df, city_df):
+        """AI step 2 (groupmate feedback): answer a quick question using only the data on screen."""
+        place = f"region {region}" if city == "ALL" else f"{city.title()} (region {region})"
+        store_cols = ["store_name", "city", "inventory_units", "units_sold", "days_of_inventory", "status"]
+        city_cols = ["city", "units_sold", "population_2025", "units_per_100k"]
+        prompt = f"""You help a Key Account Manager of a skincare brand that sells in a pharmacy chain.
+Answer the question below using ONLY this data for {month} in {place}.
 
-    return (draft_email,)
+Stores (stock at month end, units sold in the month, days of inventory, alert status):
+{stores_df[store_cols].to_csv(index=False)}
+Cities (units sold per 100,000 people, population from DANE; empty = no population data):
+{city_df[city_cols].to_csv(index=False)}
+Rules: use only these numbers and never invent stores or figures. If the data cannot answer
+the question, say so. Answer in the same language as the question, in at most 5 short
+sentences or bullets. If it helps, end with one practical suggestion.
+
+Question: {question}"""
+        return call_ai(prompt)
+
+    return answer_question, draft_email
 
 
 @app.cell
@@ -266,6 +304,35 @@ def _(ai_button, at_risk, city_input, draft_email, mo, month_input, region_input
     with mo.status.spinner(title="Writing the email..."):
         email_text = draft_email(region_input.value, city_input.value, month_input.value, stuck, at_risk)
     mo.md(email_text)
+    return
+
+
+@app.cell
+def _(mo):
+    question_input = mo.ui.text_area(
+        placeholder="e.g. Which city has the most stock problems? Which store should get units first?",
+        label="",
+        full_width=True,
+    )
+    ask_button = mo.ui.run_button(label="💬 Ask AI about this month and region")
+    mo.vstack([
+        mo.md("## Quick questions"),
+        mo.md("_Ask anything about the month and region selected above. The AI only uses the data on this page._"),
+        question_input,
+        ask_button,
+    ])
+    return ask_button, question_input
+
+
+@app.cell
+def _(answer_question, ask_button, city_df, city_input, mo, month_input, question_input, region_input, stores_df):
+    mo.stop(not ask_button.value, None)
+    mo.stop(not question_input.value.strip(), mo.md("_Type a question first._"))
+    with mo.status.spinner(title="Thinking..."):
+        answer_text = answer_question(
+            question_input.value, region_input.value, city_input.value, month_input.value, stores_df, city_df
+        )
+    mo.md(answer_text)
     return
 
 
