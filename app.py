@@ -128,11 +128,17 @@ def _(mo, stores_df):
 
 @app.cell
 def _(at_risk, mo, stores_df, stuck):
-    mo.ui.tabs({
-        f"Stuck inventory ({len(stuck)})": mo.ui.table(stuck, selection=None, page_size=10),
-        f"Stockout risk ({len(at_risk)})": mo.ui.table(at_risk, selection=None, page_size=10),
-        f"All stores ({len(stores_df)})": mo.ui.table(stores_df, selection=None, page_size=10),
-    })
+    mo.vstack([
+        mo.ui.tabs({
+            f"Stuck inventory ({len(stuck)})": mo.ui.table(stuck, selection=None, page_size=10),
+            f"Stockout risk ({len(at_risk)})": mo.ui.table(at_risk, selection=None, page_size=10),
+            f"All stores ({len(stores_df)})": mo.ui.table(stores_df, selection=None, page_size=10),
+        }),
+        # Tester feedback: explain NaN in plain words
+        mo.md("_**days_of_inventory** = units in stock ÷ (units sold this month ÷ 30). "
+              "It shows **NaN** (empty) when the store sold nothing this month, because you can't divide by zero: "
+              "that store has stuck inventory. **restock_within_days** = the deadline to restock (0 = now)._"),
+    ])
     return
 
 
